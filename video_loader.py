@@ -283,6 +283,68 @@ def build_split_plan(duration: float, chunk_length: float, chunk: int) -> dict:
     return plan
 
 
+def build_range_plan(duration: float, range_start: float, range_end: float) -> dict:
+    """Manual start/end selection (seconds). ``range_end = 0`` means video end.
+
+    Range mode is an alternative to chunk mode — the two never combine, which
+    keeps their semantics unambiguous.
+    """
+    duration = max(0.0, _as_float(duration, 0.0))
+    start = max(0.0, _as_float(range_start, 0.0))
+    end = _as_float(range_end, 0.0)
+    warning = ""
+
+    if duration <= 0:
+        warning = "could not determine video duration"
+        if end > start:
+            seg = end - start
+        else:
+            seg = 10.0
+        end = start + max(0.01, seg)
+        return {
+            "duration": 0.0,
+            "chunk_length": max(0.01, seg),
+            "total_chunks": 0,
+            "chunk": -1,
+            "start": start,
+            "end": end,
+            "chunk_duration": max(0.01, seg),
+            "last_chunk_duration": 0.0,
+            "remaining": 0.0,
+            "whole_video": False,
+            "selection_mode": "range",
+            "range_start": start,
+            "range_end": end,
+            "warning": warning,
+        }
+
+    start = min(start, duration)
+    end = duration if end <= 0 else min(max(end, 0.0), duration)
+    if end < start:
+        start, end = end, start
+        warning = "range start/end swapped"
+    seg = max(0.0, end - start)
+    if seg <= 1e-9:
+        warning = (warning + "; " if warning else "") + "empty range"
+
+    return {
+        "duration": duration,
+        "chunk_length": max(0.01, seg),
+        "total_chunks": 0,
+        "chunk": -1,
+        "start": start,
+        "end": end,
+        "chunk_duration": seg,
+        "last_chunk_duration": 0.0,
+        "remaining": max(0.0, duration - end),
+        "whole_video": start <= 1e-9 and end >= duration - 1e-9,
+        "selection_mode": "range",
+        "range_start": start,
+        "range_end": end,
+        "warning": warning,
+    }
+
+
 # ─── frame decoding ──────────────────────────────────────────────────────────
 
 def _cached_frames(cache_dir: Path):
@@ -728,6 +790,24 @@ class NeoLoadVideoUpload:
                     "tooltip": "Decode at most this many seconds from the "
                                "selected chunk. 0 = no cap.",
                 }),
+                # Appended after the existing widgets so older workflows keep
+                # their widgets_values positions.
+                "selection_mode": (["chunk", "range"], {
+                    "default": "chunk",
+                    "tooltip": "chunk: split by chunk_length and pick one part. "
+                               "range: use range_start/range_end manually. "
+                               "The two modes never combine.",
+                }),
+                "range_start": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 100000.0,
+                    "step": 0.1, "display": "number",
+                    "tooltip": "Range mode: start time in seconds.",
+                }),
+                "range_end": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 100000.0,
+                    "step": 0.1, "display": "number",
+                    "tooltip": "Range mode: end time in seconds. 0 = end of video.",
+                }),
             },
             "optional": {
                 "custom_path": ("STRING", {
@@ -747,7 +827,8 @@ class NeoLoadVideoUpload:
 
     @classmethod
     def IS_CHANGED(cls, video="", chunk_length=10.0, chunk=1, force_fps=0.0,
-                   max_seconds=10.0, custom_path=""):
+                   max_seconds=10.0, custom_path="", selection_mode="chunk",
+                   range_start=0.0, range_end=0.0):
         mtime = "none"
         path = resolve_media_path(video, custom_path)
         if path is not None:
@@ -758,11 +839,12 @@ class NeoLoadVideoUpload:
                 pass
         return (
             f"{video}|{chunk_length}|{chunk}|{force_fps}|{max_seconds}|"
-            f"{custom_path}|{mtime}"
+            f"{custom_path}|{selection_mode}|{range_start}|{range_end}|{mtime}"
         )
 
     def load_video(self, video="", chunk_length=10.0, chunk=1, force_fps=0.0,
-                   max_seconds=10.0, custom_path=""):
+                   max_seconds=10.0, custom_path="", selection_mode="chunk",
+                   range_start=0.0, range_end=0.0):
         video = (video or "").strip()
         if not video:
             raise ValueError(
@@ -779,7 +861,14 @@ class NeoLoadVideoUpload:
 
         probe = probe_video(path)
         source_fps = probe["fps"]
-        plan = build_split_plan(probe["duration"], chunk_length, chunk)
+        mode = (selection_mode or "chunk").strip().lower()
+        if mode not in ("chunk", "range"):
+            mode = "chunk"
+        if mode == "range":
+            plan = build_range_plan(probe["duration"], range_start, range_end)
+            plan["chunk_length"] = max(0.01, _as_float(chunk_length, 10.0))
+        else:
+            plan = build_split_plan(probe["duration"], chunk_length, chunk)
 
         effective_fps = _as_float(force_fps, 0.0)
         if effective_fps <= 0:
@@ -788,6 +877,7 @@ class NeoLoadVideoUpload:
         chunk_duration = plan["chunk_duration"]
         if chunk_duration <= 0:
             chunk_duration = max(0.01, _as_float(chunk_length, 10.0))
+            plan["chunk_duration"] = chunk_duration
 
         cap = _as_float(max_seconds, 0.0)
         loaded_duration = chunk_duration if cap <= 0 else min(chunk_duration, cap)
@@ -830,7 +920,17 @@ class NeoLoadVideoUpload:
                if probe["width"] and probe["height"] else ""),
         ]
         if plan["whole_video"]:
-            info_lines.append("Chunk: whole video")
+            info_lines.append(
+                "Chunk: whole video" if mode == "chunk" else "Range: whole video"
+            )
+        elif mode == "range":
+            info_lines.append(
+                f"Range: {plan['start']:.2f}s-{plan['end']:.2f}s "
+                f"({plan['chunk_duration']:.2f}s)"
+            )
+            info_lines.append(
+                f"Remaining after this range: {plan['remaining']:.2f}s"
+            )
         elif plan["total_chunks"] > 0:
             info_lines.append(
                 f"Chunk {plan['chunk']}/{plan['total_chunks']}: "
@@ -883,6 +983,9 @@ class NeoLoadVideoUpload:
             "chunk_duration": plan["chunk_duration"],
             "last_chunk_duration": plan["last_chunk_duration"],
             "remaining": plan["remaining"],
+            "selection_mode": mode,
+            "range_start": plan.get("range_start", plan["start"]),
+            "range_end": plan.get("range_end", plan["end"]),
             "effective_fps": reported_fps,
             "max_seconds": cap,
             "loaded_duration": loaded_duration,

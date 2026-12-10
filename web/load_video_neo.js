@@ -51,6 +51,8 @@ function injectStyles() {
     .nlv-part{flex:1 1 auto;min-width:0;background:#2c2c2c;color:#d5d5d5;border:1px solid #444;
       border-radius:4px;padding:2px 4px;font-size:10.5px;outline:none}
     .nlv-part:focus{border-color:#6b8fb5}
+    .nlv-hint{font-size:10px;color:#6f7a85;text-align:center;line-height:1.2}
+    .nlv-root.nlv-drop{outline:2px dashed #4a9eff;outline-offset:-2px;border-radius:6px}
     .nlv-btn{flex:0 0 auto;background:#333;color:#c9c9c9;border:1px solid #4a4a4a;border-radius:4px;
       padding:3px 8px;font-size:11px;cursor:pointer;white-space:nowrap}
     .nlv-btn:hover:not(:disabled){background:#414141;color:#fff}
@@ -59,9 +61,16 @@ function injectStyles() {
     .nlv-btn.up:hover:not(:disabled){background:#37608a;color:#fff}
     .nlv-status{font-size:10px;color:#8a8a8a;min-height:12px}
     .nlv-status.err{color:#e08a8a}
-    .nlv-info{background:#242424;border:1px solid #3a3a3a;border-radius:5px;padding:6px 7px;
-      white-space:pre-wrap;font-family:ui-monospace,Consolas,monospace;font-size:10.5px;
-      color:#b9c9d8;max-height:100px;overflow:auto;min-height:54px}
+    .nlv-info{background:#242424;border:1px solid #3a3a3a;border-radius:5px;padding:5px 7px;
+      display:flex;flex-direction:column;gap:2px;font:11px/1.35 system-ui,-apple-system,sans-serif;
+      color:#b9c9d8;max-height:160px;overflow:auto;min-height:54px}
+    .nlv-info-row{display:flex;justify-content:space-between;gap:8px;align-items:baseline}
+    .nlv-info-label{flex:0 0 auto;color:#8fa0b0;white-space:nowrap}
+    .nlv-info-value{flex:1 1 auto;text-align:right;color:#d6e2ec;overflow:hidden;
+      text-overflow:ellipsis;white-space:nowrap}
+    .nlv-info-value.warn{color:#e0c080}
+    .nlv-info-value.ok{color:#8fd18f}
+    .nlv-info-empty{color:#7d8b99;font-size:11px;text-align:center;padding:8px 4px}
     .nlv-preview{width:100%;height:160px;background:#000;border:1px solid #3a3a3a;
       border-radius:5px;object-fit:contain;display:block}
     .nlv-info .ok{color:#8fd18f}
@@ -141,6 +150,63 @@ function computePlan(duration, chunkLength, chunk) {
   return plan;
 }
 
+/** Same arithmetic as build_range_plan() in video_loader.py. */
+function computeRangePlan(duration, rangeStart, rangeEnd) {
+  const D = Math.max(0, Number(duration) || 0);
+  let start = Math.max(0, Number(rangeStart) || 0);
+  let end = Number(rangeEnd) || 0;
+
+  const plan = {
+    duration: D, chunkLength: 0, total: 0, chunk: -1,
+    start: 0, end: D, chunkDuration: D, last: 0, remaining: 0, whole: false,
+  };
+
+  if (D <= 0) {
+    const seg = end > start ? end - start : 10;
+    plan.start = start;
+    plan.end = start + Math.max(0.01, seg);
+    plan.chunkDuration = Math.max(0.01, seg);
+    return plan;
+  }
+
+  start = Math.min(start, D);
+  end = end <= 0 ? D : Math.min(Math.max(end, 0), D);
+  if (end < start) [start, end] = [end, start];
+
+  plan.start = start;
+  plan.end = end;
+  plan.chunkDuration = Math.max(0, end - start);
+  plan.remaining = Math.max(0, D - end);
+  plan.whole = start <= 1e-9 && end >= D - 1e-9;
+  return plan;
+}
+
+/**
+ * Resolve the active selection. `chunk` and `range` are mutually exclusive:
+ * range mode ignores chunk_length/chunk, chunk mode ignores range_start/end.
+ */
+function getSelectionPlan(node, duration) {
+  const mode = String(getWidget(node, "selection_mode")?.value || "chunk").toLowerCase();
+  if (mode === "range") {
+    return {
+      mode: "range",
+      plan: computeRangePlan(
+        duration,
+        numberValue(node, "range_start", 0),
+        numberValue(node, "range_end", 0)
+      ),
+    };
+  }
+  return {
+    mode: "chunk",
+    plan: computePlan(
+      duration,
+      numberValue(node, "chunk_length", 10),
+      Math.trunc(numberValue(node, "chunk", 1))
+    ),
+  };
+}
+
 /** Rebuild the Part dropdown from a plan (or a payload-shaped plan). */
 function populatePartSelect(node, plan) {
   const select = node._nlvChunkSelect;
@@ -167,11 +233,11 @@ function populatePartSelect(node, plan) {
     const start = (i - 1) * chunkLength;
     const end = Math.min(start + chunkLength, duration);
     const dur = Math.max(0, end - start);
-    const short = i === total && Math.abs(dur - chunkLength) > 1e-6 ? " *" : "";
+    const short = i === total && Math.abs(dur - chunkLength) > 1e-6 ? " · last" : "";
     addOption(i, `${i}/${total} · ${fmt(start)}–${fmt(end)}s (${fmt(dur)}s)${short}`);
   }
   if (total > MAX_OPTIONS) {
-    addOption(String(total), `… ${total}/${total} · use the chunk field for parts > ${MAX_OPTIONS}`);
+    addOption(String(total), `… ${total}/${total} · too many parts to list`);
   }
 
   // Keep the visible number widget and the dropdown agreeing (backend clamps too).
@@ -188,104 +254,146 @@ function populatePartSelect(node, plan) {
   select.value = value;
 }
 
+function renderInfoRows(panel, rows, emptyText) {
+  panel.innerHTML = "";
+  if (!rows || !rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "nlv-info-empty";
+    empty.textContent = emptyText || "No info";
+    panel.appendChild(empty);
+    return;
+  }
+  for (const row of rows) {
+    if (!row) continue;
+    const [label, value, cls] = row;
+    if (value === null || value === undefined || value === "") continue;
+
+    const line = document.createElement("div");
+    line.className = "nlv-info-row";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "nlv-info-label";
+    nameEl.textContent = label;
+
+    const valueEl = document.createElement("span");
+    valueEl.className = "nlv-info-value" + (cls ? ` ${cls}` : "");
+    valueEl.textContent = String(value);
+    valueEl.title = String(value);
+
+    line.append(nameEl, valueEl);
+    panel.appendChild(line);
+  }
+}
+
 function renderFromProbe(panel, node, probe) {
   if (!panel) return;
   if (!probe || probe.error) {
     if (node?._nlvChunkSelect) node._nlvChunkSelect.innerHTML = "";
-    panel.innerHTML = `<span class="dim">No video selected — upload or pick one above.</span>`;
+    renderInfoRows(panel, [], "No video selected — upload or pick one above.");
     return;
   }
 
   const D = Number(probe.duration) || 0;
   const srcFps = Number(probe.fps) || 0;
-  const floatChunk = numberValue(node, "chunk", 1);
-  const chunk = Math.trunc(floatChunk);
   const L = numberValue(node, "chunk_length", 10);
   const forceFps = numberValue(node, "force_fps", 0);
   const cap = numberValue(node, "max_seconds", 0);
 
-  const plan = computePlan(D, L, chunk);
-  populatePartSelect(node, plan);
+  const { mode, plan } = getSelectionPlan(node, D);
+  if (mode === "chunk") {
+    populatePartSelect(node, plan);
+  } else if (node._nlvChunkSelect) {
+    node._nlvChunkSelect.innerHTML = "";
+  }
+
   const effectiveFps = forceFps > 0 ? forceFps : srcFps;
   const loaded = cap > 0 ? Math.min(plan.chunkDuration, cap) : plan.chunkDuration;
   const frameEstimate = effectiveFps > 0 ? Math.ceil(loaded * effectiveFps) : 0;
+  const capped = cap > 0 && cap < plan.chunkDuration;
 
-  const lines = [];
-  const name = probe.name || probe.video || "(video)";
-  lines.push(`<b>${escapeHtml(name)}</b>`);
-  const dims = probe.width && probe.height ? ` · ${probe.width}×${probe.height}` : "";
-  lines.push(`Duration: <b>${fmt(D)}s</b> · source <b>${fmt(srcFps)} fps</b>${dims}`);
+  const rows = [
+    ["Video", probe.name || probe.video || "(video)"],
+    ["Duration", `${fmt(D)}s`],
+    ["Source FPS", fmt(srcFps)],
+  ];
+  if (probe.width && probe.height) {
+    rows.push(["Resolution", `${probe.width}×${probe.height}`]);
+  }
+  rows.push(["Mode", mode]);
 
-  if (plan.total > 0) {
-    const lastShorter = Math.abs(plan.last - L) > 1e-6 && plan.last > 0;
-    const lastNote = lastShorter
-      ? ` <span class="warn">(last ${fmt(plan.last)}s)</span>`
-      : "";
-    lines.push(`Split ${fmt(L)}s → <b>${plan.total}</b> chunk(s)${lastNote}`);
+  if (mode === "range") {
+    rows.push([
+      "Selected range",
+      plan.whole
+        ? `Whole video (${fmt(D)}s)`
+        : `${fmt(plan.start)}s–${fmt(plan.end)}s (${fmt(plan.chunkDuration)}s)`,
+      "ok",
+    ]);
+    if (!plan.whole) rows.push(["Remaining", `${fmt(plan.remaining)}s`]);
+    if (plan.chunkDuration <= 0) rows.push(["Note", "Empty range", "warn"]);
   } else {
-    lines.push(`<span class="warn">Duration unknown — cannot split.</span>`);
+    rows.push(["Chunks", String(plan.total)]);
+    rows.push(["Chunk length", `${fmt(L)}s`]);
+    rows.push([
+      "Last chunk length",
+      `${fmt(plan.last)}s`,
+      Math.abs(plan.last - L) > 1e-6 ? "warn" : "",
+    ]);
+    if (plan.whole) {
+      rows.push(["Selected", `Whole video (${fmt(D)}s)`, "ok"]);
+    } else {
+      rows.push(["Selected", `Part ${plan.chunk}/${plan.total}`, "ok"]);
+      rows.push([
+        "Selected range",
+        `${fmt(plan.start)}s–${fmt(plan.end)}s (${fmt(plan.chunkDuration)}s)`,
+      ]);
+      rows.push(["Remaining", `${fmt(plan.remaining)}s`]);
+    }
   }
 
-  if (plan.whole) {
-    lines.push(`Selected: <span class="ok">whole video</span> (${fmt(D)}s)`);
-  } else if (plan.total > 0) {
-    lines.push(
-      `Selected: <span class="ok">part ${plan.chunk}/${plan.total}</span> · ` +
-      `${fmt(plan.start)}s–${fmt(plan.end)}s (${fmt(plan.chunkDuration)}s)`
-    );
-    lines.push(`Remaining after this chunk: <b>${fmt(plan.remaining)}s</b>`);
-  }
+  rows.push([
+    "Output FPS",
+    forceFps > 0 ? `${fmt(srcFps)} → ${fmt(forceFps)}` : fmt(srcFps),
+  ]);
+  rows.push([
+    "Cap",
+    cap > 0 ? `${fmt(cap)}s${capped ? ` (trims to ${fmt(loaded)}s)` : ""}` : "Disabled (0)",
+    capped ? "warn" : "",
+  ]);
+  if (frameEstimate > 0) rows.push(["Frames", `~${frameEstimate}`]);
+  rows.push([
+    "Audio",
+    probe.has_audio
+      ? `${probe.audio_rate || "?"} Hz · ${probe.audio_channels || "?"} ch`
+      : "None (silent track)",
+    probe.has_audio ? "" : "warn",
+  ]);
+  rows.push([
+    "Preview",
+    loaded > PREVIEW_MAX_SECONDS ? `First ${PREVIEW_MAX_SECONDS}s` : "Full selection",
+  ]);
+  if (D <= 0) rows.push(["Note", "Duration unknown", "warn"]);
 
-  if (forceFps > 0) {
-    lines.push(`FPS: ${fmt(srcFps)} → <b>${fmt(forceFps)}</b> (length preserved)`);
-  }
-  if (cap > 0) {
-    const capped = cap < plan.chunkDuration;
-    lines.push(
-      `Cap: ${fmt(cap)}s` +
-      (capped ? ` <span class="warn">(trims chunk to ${fmt(loaded)}s)</span>` : "") +
-      (frameEstimate ? ` · ~${frameEstimate} frames` : "")
-    );
-  } else {
-    lines.push(`Cap: disabled (0)`);
-  }
-
-  if (probe.has_audio) {
-    const rate = Number(probe.audio_rate) || 0;
-    const channels = Number(probe.audio_channels) || 0;
-    lines.push(`Audio: <b>${rate ? rate : "?"} Hz</b> · ${channels || "?"} ch`);
-  } else {
-    lines.push(`Audio: <span class="warn">none (silent track)</span>`);
-  }
-  if (loaded > PREVIEW_MAX_SECONDS) {
-    lines.push(`Preview: <span class="dim">first ${PREVIEW_MAX_SECONDS}s</span>`);
-  }
-
-  panel.innerHTML = lines.join("\n");
-}
-
-function escapeHtml(value) {
-  return String(value).replace(/[&<>"']/g, (c) => ({
-    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
-  }[c]));
+  renderInfoRows(panel, rows);
 }
 
 function renderFromPayload(node, panel, payload) {
   if (!panel || !payload) return;
-  const lines = [];
-  const name = payload.video || "(video)";
-  const dims = payload.width && payload.height ? ` · ${payload.width}×${payload.height}` : "";
-  lines.push(`<b>${escapeHtml(name)}</b>`);
 
   // Keep the dropdown aligned with what actually ran (backend may have clamped).
-  if (payload.total_chunks > 0 || payload.whole_video) {
-    populatePartSelect(node, {
-      duration: payload.duration,
-      chunkLength: payload.chunk_length,
-      total: payload.total_chunks,
-      chunk: payload.chunk,
-      whole: payload.whole_video,
-    });
+  const mode = payload.selection_mode || "chunk";
+  if (mode === "chunk") {
+    if (payload.total_chunks > 0 || payload.whole_video) {
+      populatePartSelect(node, {
+        duration: payload.duration,
+        chunkLength: payload.chunk_length,
+        total: payload.total_chunks,
+        chunk: payload.chunk,
+        whole: payload.whole_video,
+      });
+    }
+  } else if (node._nlvChunkSelect) {
+    node._nlvChunkSelect.innerHTML = "";
   }
   // Preview exactly the window that was decoded (cap included).
   node._nlvUpdatePreview?.({
@@ -293,44 +401,86 @@ function renderFromPayload(node, panel, payload) {
     duration: payload.loaded_duration,
   });
 
-  if (payload.whole_video) {
-    lines.push(`Selected: <span class="ok">whole video</span> (${fmt(payload.duration)}s)`);
-  } else if (payload.total_chunks > 0) {
-    const lastShorter =
-      Math.abs(payload.last_chunk_duration - payload.chunk_length) > 1e-6 &&
-      payload.last_chunk_duration > 0;
-    lines.push(
-      `Split ${fmt(payload.chunk_length)}s → <b>${payload.total_chunks}</b> chunk(s)` +
-      (lastShorter ? ` <span class="warn">(last ${fmt(payload.last_chunk_duration)}s)</span>` : "")
-    );
-    lines.push(
-      `Selected: <span class="ok">part ${payload.chunk}/${payload.total_chunks}</span> · ` +
-      `${fmt(payload.start)}s–${fmt(payload.end)}s (${fmt(payload.chunk_duration)}s)`
-    );
-    lines.push(`Remaining after this chunk: <b>${fmt(payload.remaining)}s</b>`);
-  }
+  const capped =
+    payload.max_seconds > 0 && payload.max_seconds < payload.chunk_duration;
 
-  if (payload.effective_fps > 0) {
-    lines.push(`Output fps: <b>${fmt(payload.effective_fps)}</b>`);
+  const rows = [
+    ["Video", payload.video || "(video)"],
+    ["Duration", `${fmt(payload.duration)}s`],
+    ["Source FPS", fmt(payload.source_fps)],
+  ];
+  if (payload.width && payload.height) {
+    rows.push(["Resolution", `${payload.width}×${payload.height}`]);
   }
-  lines.push(
-    `Loaded: <b>${payload.frame_count}</b> frame(s) = ` +
-    `<b>${fmt(payload.loaded_duration)}s</b>` +
-    (payload.max_seconds > 0 ? ` <span class="dim">(cap ${fmt(payload.max_seconds)}s)</span>` : "")
-  );
-  if (payload.has_audio && !payload.audio_silent) {
-    lines.push(`Audio: <b>${payload.audio_rate || "?"} Hz</b> · ${payload.audio_channels || "?"} ch`);
-  } else if (payload.has_audio) {
-    lines.push(`Audio: <span class="warn">extraction failed (silent)</span>`);
+  rows.push(["Mode", mode]);
+
+  if (mode === "range") {
+    rows.push([
+      "Selected range",
+      payload.whole_video
+        ? `Whole video (${fmt(payload.duration)}s)`
+        : `${fmt(payload.start)}s–${fmt(payload.end)}s (${fmt(payload.chunk_duration)}s)`,
+      "ok",
+    ]);
+    if (!payload.whole_video) {
+      rows.push(["Remaining", `${fmt(payload.remaining)}s`]);
+    }
   } else {
-    lines.push(`Audio: <span class="warn">none (silent track)</span>`);
+    rows.push(["Chunks", String(payload.total_chunks || 0)]);
+    rows.push(["Chunk length", `${fmt(payload.chunk_length)}s`]);
+    rows.push([
+      "Last chunk length",
+      `${fmt(payload.last_chunk_duration)}s`,
+      Math.abs(payload.last_chunk_duration - payload.chunk_length) > 1e-6 ? "warn" : "",
+    ]);
+    if (payload.whole_video) {
+      rows.push(["Selected", `Whole video (${fmt(payload.duration)}s)`, "ok"]);
+    } else if (payload.total_chunks > 0) {
+      rows.push(["Selected", `Part ${payload.chunk}/${payload.total_chunks}`, "ok"]);
+      rows.push([
+        "Selected range",
+        `${fmt(payload.start)}s–${fmt(payload.end)}s (${fmt(payload.chunk_duration)}s)`,
+      ]);
+      rows.push(["Remaining", `${fmt(payload.remaining)}s`]);
+    }
   }
-  if (payload.loaded_duration > PREVIEW_MAX_SECONDS) {
-    lines.push(`Preview: <span class="dim">first ${PREVIEW_MAX_SECONDS}s</span>`);
-  }
-  if (payload.warning) lines.push(`<span class="warn">Note: ${escapeHtml(payload.warning)}</span>`);
 
-  panel.innerHTML = lines.join("\n");
+  rows.push([
+    "Output FPS",
+    payload.effective_fps > 0 ? fmt(payload.effective_fps) : "—",
+  ]);
+  rows.push([
+    "Loaded",
+    `${payload.frame_count} frames · ${fmt(payload.loaded_duration)}s`,
+  ]);
+  rows.push([
+    "Cap",
+    payload.max_seconds > 0
+      ? `${fmt(payload.max_seconds)}s${capped ? ` (trims to ${fmt(payload.loaded_duration)}s)` : ""}`
+      : "Disabled (0)",
+    capped ? "warn" : "",
+  ]);
+
+  if (payload.has_audio && !payload.audio_silent) {
+    rows.push([
+      "Audio",
+      `${payload.audio_rate || "?"} Hz · ${payload.audio_channels || "?"} ch`,
+    ]);
+  } else if (payload.has_audio) {
+    rows.push(["Audio", "Extraction failed (silent)", "warn"]);
+  } else {
+    rows.push(["Audio", "None (silent track)", "warn"]);
+  }
+
+  rows.push([
+    "Preview",
+    payload.loaded_duration > PREVIEW_MAX_SECONDS
+      ? `First ${PREVIEW_MAX_SECONDS}s`
+      : "Full selection",
+  ]);
+  if (payload.warning) rows.push(["Note", payload.warning, "warn"]);
+
+  renderInfoRows(panel, rows);
 }
 
 app.registerExtension({
@@ -350,7 +500,7 @@ app.registerExtension({
       injectStyles();
 
       const node = this;
-      if (!node.size || node.size[0] < 300) node.setSize([380, 680]);
+      if (!node.size || node.size[0] < 300) node.setSize([380, 730]);
 
       const videoWidget = getWidget(node, "video");
 
@@ -403,15 +553,21 @@ app.registerExtension({
       chunkSelect.title = "Pick the chunk to load (mirrors the chunk number field)";
       partRow.append(partLabel, chunkSelect);
 
+      const hint = document.createElement("div");
+      hint.className = "nlv-hint";
+      hint.textContent = "Drop a video anywhere on this node";
+
       pickRow.append(select, refreshBtn, uploadBtn);
-      root.append(pickRow, partRow, preview, status, info);
+      root.append(pickRow, partRow, preview, hint, status, info);
       root.append(fileInput);
+      root.title = "Drop a video anywhere on this node to upload it";
 
       node._nlvSelect = select;
       node._nlvInfo = info;
       node._nlvChunkSelect = chunkSelect;
       node._nlvStatus = status;
       node._nlvPreview = preview;
+      node._nlvPartRow = partRow;
       node._nlvRoot = root;
 
       node.addDOMWidget("nlv_picker", "NeoVideoPicker", root, {
@@ -420,22 +576,67 @@ app.registerExtension({
         getValue() { return ""; },
         setValue() {},
         computeSize(width) {
-          return [width || node.size?.[0] || 380, 360];
+          return [width || node.size?.[0] || 380, 405];
         },
       });
 
-      // Hide the raw `video` widget — the dropdown above owns the value.
-      // NOTE: never set w.type = "converted-widget" (would shift widgets_values).
-      setTimeout(() => {
-        if (!videoWidget) return;
-        videoWidget.computeSize = () => [0, -4];
-        videoWidget.draw = function () {};
-        if (videoWidget.inputEl) {
-          videoWidget.inputEl.style.display = "none";
-          videoWidget.inputEl.type = "hidden";
+      // Show/hide a native widget without shifting widgets_values (never set
+      // w.type = "converted-widget").  Originals are kept for restoring.
+      const setWidgetVisible = (name, visible) => {
+        const widget = getWidget(node, name);
+        if (!widget) return;
+        if (!widget._nlvOrig) {
+          widget._nlvOrig = {
+            computeSize: widget.computeSize,
+            draw: widget.draw,
+            ownComputeSize: Object.prototype.hasOwnProperty.call(widget, "computeSize"),
+            ownDraw: Object.prototype.hasOwnProperty.call(widget, "draw"),
+            elementDisplay: widget.element?.style?.display ?? "",
+            inputDisplay: widget.inputEl?.style?.display ?? "",
+            inputType: widget.inputEl?.type ?? null,
+          };
         }
-        if (videoWidget.element) videoWidget.element.style.display = "none";
+        if (visible) {
+          if (widget._nlvOrig.ownComputeSize) widget.computeSize = widget._nlvOrig.computeSize;
+          else delete widget.computeSize;
+          if (widget._nlvOrig.ownDraw) widget.draw = widget._nlvOrig.draw;
+          else delete widget.draw;
+          if (widget.element) widget.element.style.display = widget._nlvOrig.elementDisplay;
+          if (widget.inputEl) {
+            widget.inputEl.style.display = widget._nlvOrig.inputDisplay;
+            if (widget._nlvOrig.inputType) widget.inputEl.type = widget._nlvOrig.inputType;
+          }
+        } else {
+          widget.computeSize = () => [0, -4];
+          widget.draw = function () {};
+          if (widget.element) widget.element.style.display = "none";
+          if (widget.inputEl) {
+            widget.inputEl.style.display = "none";
+            widget.inputEl.type = "hidden";
+          }
+        }
+      };
+
+      // chunk and range are mutually exclusive; hide the inactive controls.
+      const syncMode = () => {
+        const mode = String(getWidget(node, "selection_mode")?.value || "chunk").toLowerCase();
+        setWidgetVisible("chunk_length", mode === "chunk");
+        setWidgetVisible("range_start", mode === "range");
+        setWidgetVisible("range_end", mode === "range");
+        if (node._nlvPartRow) {
+          node._nlvPartRow.style.display = mode === "chunk" ? "" : "none";
+        }
+        if (mode !== "chunk" && node._nlvChunkSelect) {
+          node._nlvChunkSelect.innerHTML = "";
+        }
         node.setDirtyCanvas(true, true);
+      };
+
+      // The raw video field and the numeric chunk field are driven by the UI.
+      setTimeout(() => {
+        setWidgetVisible("video", false);
+        setWidgetVisible("chunk", false);
+        syncMode();
       }, 0);
 
       // ── state / helpers ───────────────────────────────────────────────────
@@ -545,19 +746,10 @@ app.registerExtension({
           start = Number(explicit.start) || 0;
           duration = Number(explicit.duration) || 0;
         } else if (currentProbe && !currentProbe.error) {
-          const plan = computePlan(
-            currentProbe.duration,
-            numberValue(node, "chunk_length", 10),
-            Math.trunc(numberValue(node, "chunk", 1))
-          );
+          const { plan } = getSelectionPlan(node, currentProbe.duration);
           const cap = numberValue(node, "max_seconds", 0);
-          if (plan.whole) {
-            start = 0;
-            duration = cap > 0 ? Math.min(plan.duration, cap) : plan.duration;
-          } else {
-            start = plan.start;
-            duration = cap > 0 ? Math.min(plan.chunkDuration, cap) : plan.chunkDuration;
-          }
+          start = plan.start;
+          duration = cap > 0 ? Math.min(plan.chunkDuration, cap) : plan.chunkDuration;
         } else {
           return; // wait for the probe result
         }
@@ -621,11 +813,8 @@ app.registerExtension({
 
       uploadBtn.addEventListener("click", () => fileInput.click());
 
-      fileInput.addEventListener("change", async () => {
-        const files = Array.from(fileInput.files || []);
-        fileInput.value = "";
-        if (!files.length) return;
-
+      const uploadVideoFiles = async (files) => {
+        if (!files?.length) return;
         uploadBtn.disabled = true;
         setStatus(`Uploading ${files.length} file(s)…`);
         try {
@@ -649,17 +838,68 @@ app.registerExtension({
           setStatus(`Upload failed: ${err.message}`, true);
         } finally {
           uploadBtn.disabled = false;
+          root.classList.remove("nlv-drop");
         }
+      };
+
+      fileInput.addEventListener("change", async () => {
+        const files = Array.from(fileInput.files || []);
+        fileInput.value = "";
+        await uploadVideoFiles(files);
+      });
+
+      // ── whole-node drop area ──────────────────────────────────────────────
+      const droppedVideoFiles = (event) =>
+        Array.from(event.dataTransfer?.files || []).filter(
+          (f) => isVideoName(f.name) || (f.type || "").startsWith("video/")
+        );
+
+      node.onDrop = async function (event) {
+        event.preventDefault?.();
+        event.stopPropagation?.();
+        root.classList.remove("nlv-drop");
+        const files = droppedVideoFiles(event);
+        if (!files.length) {
+          setStatus("Drop a video file (mp4, webm, mov, …).", true);
+          return false;
+        }
+        await uploadVideoFiles(files);
+        return false;
+      };
+
+      // DOM widgets swallow canvas drops, so mirror the handler on the element.
+      root.addEventListener("dragover", (event) => {
+        if (Array.from(event.dataTransfer?.types || []).includes("Files")) {
+          event.preventDefault();
+          event.stopPropagation();
+          root.classList.add("nlv-drop");
+        }
+      });
+      root.addEventListener("dragleave", () => root.classList.remove("nlv-drop"));
+      root.addEventListener("drop", async (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        root.classList.remove("nlv-drop");
+        const files = droppedVideoFiles(event);
+        if (!files.length) {
+          setStatus("Drop a video file (mp4, webm, mov, …).", true);
+          return;
+        }
+        await uploadVideoFiles(files);
       });
 
       // Keep the preview in sync with the parameters that drive it.
-      for (const name of ["chunk_length", "chunk", "force_fps", "max_seconds", "custom_path"]) {
+      for (const name of [
+        "chunk_length", "chunk", "force_fps", "max_seconds", "custom_path",
+        "selection_mode", "range_start", "range_end",
+      ]) {
         const widget = getWidget(node, name);
         if (!widget) continue;
         const orig = widget.callback;
         widget.callback = function (...args) {
           orig?.apply(this, args);
           if (name === "custom_path") refreshList();
+          if (name === "selection_mode") syncMode();
           scheduleInfo();
         };
       }
@@ -685,8 +925,10 @@ app.registerExtension({
       node._nlvScheduleInfo = scheduleInfo;
       node._nlvRefreshList = refreshList;
       node._nlvUpdatePreview = updatePreview;
+      node._nlvSyncMode = syncMode;
 
       setTimeout(async () => {
+        syncMode();
         await refreshList();
         scheduleInfo();
       }, 50);
@@ -697,6 +939,7 @@ app.registerExtension({
       origOnConfigure?.call(this, data);
       const node = this;
       setTimeout(async () => {
+        node._nlvSyncMode?.();
         const select = node._nlvSelect;
         const value = getWidget(node, "video")?.value || "";
         try {

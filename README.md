@@ -64,18 +64,38 @@ path, size, mtime and sampling settings — re-running does not re-decode.
 
 ### 🎬 Load Video (Upload) — splitting, fps and cap
 
-`neo - Load Video (Upload)` decodes a single video into an `IMAGE` batch. The node
-has an **⬆ Upload video** button and a dropdown of the videos found in
-`ComfyUI/input` (or `custom_path`). It outputs `images`, `frame_count`, `fps`,
-`info` and `audio`; the info panel on the node shows the split plan before
-you run.
+`neo - Load Video (Upload)` decodes a single video into an `IMAGE` batch. Drop a
+video **anywhere on the node**, use the **⬆ Upload video** button, or pick one from
+the dropdown of videos found in `ComfyUI/input` (or `custom_path`). It outputs
+`images`, `frame_count`, `fps`, `info` and `audio`; the info panel on the node
+shows the split plan before you run.
 
 | Widget | Default | Meaning |
 |---|---|---|
-| `chunk_length` | `10.0` | Length of each chunk in seconds |
-| `chunk` | `1` | Which part to load (1-based). `-1` = whole video |
+| `selection_mode` | `chunk` | `chunk` = split by length; `range` = manual start/end |
+| `chunk_length` | `10.0` | Chunk length in seconds (chunk mode only) |
+| `chunk` | `1` | Driven by the auto-filled **Part** dropdown |
+| `range_start` | `0.0` | Range mode start in seconds |
+| `range_end` | `0.0` | Range mode end in seconds; `0` = end of video |
 | `force_fps` | `0.0` | `0` = source fps; e.g. `12` resamples to 12 fps |
-| `max_seconds` | `10.0` | Decode at most this many seconds of the chunk; `0` = no cap |
+| `max_seconds` | `10.0` | Decode at most this many seconds of the selection; `0` = no cap |
+
+**Selecting a chunk.** The numeric chunk field is hidden. Once a video is
+selected, the **Part** dropdown is filled from its duration, e.g.
+`3/5 · 20.00s–30.00s (10.00s)`, plus `Whole video`. Out-of-range values are
+clamped to the last part.
+
+**Range vs chunks (no conflict).** `selection_mode` makes the two mutually
+exclusive:
+
+* `chunk` — uses `chunk_length` + the Part dropdown; `range_start/end` are hidden
+  and ignored.
+* `range` — uses `range_start` / `range_end`; `chunk_length` and the Part dropdown
+  are hidden and ignored. `range_end = 0` means “to the end”.
+
+`max_seconds` and `force_fps` apply afterwards, so they work the same in both
+modes. A range with `start > end` is swapped, and an empty range is reported in
+the info panel.
 
 **Splitting logic.** With duration $D$ and chunk length $L$:
 
@@ -84,7 +104,7 @@ $$N = \left\lceil D / L \right\rceil, \qquad
 
 So a 40 s video with $L = 13$ gives 4 chunks: 13 + 13 + 13 + **1 s**. The node panel
 displays the chunk count, the shorter last chunk, the selected range and the time
-remaining after it. Values of `chunk` outside `1..N` are clamped to the last chunk.
+remaining after it.
 
 **`force_fps` keeps duration.** It uses ffmpeg's `fps` filter, which duplicates or
 drops frames to hit the target rate without retiming the clip: 24 fps × 5 s = 120
@@ -92,9 +112,9 @@ frames becomes 12 fps × 5 s = 60 frames (still 5 s). Sampling and chunking comp
 chunk boundaries are computed first, then the chunk is resampled.
 
 **`max_seconds` is a time cap, not a frame cap.** It limits how much of the selected
-chunk is decoded (e.g. a 13 s chunk with `max_seconds = 5` loads 5 s). Frames are
-derived from `loaded_seconds × fps` only to stop ffmpeg early; the cap itself stays
-constant when the fps changes.
+chunk/range is decoded (e.g. a 13 s chunk with `max_seconds = 5` loads 5 s). Frames
+are derived from `loaded_seconds × fps` only to stop ffmpeg early; the cap itself
+stays constant when the fps changes.
 
 **Preview.** The node embeds a video player for the exact selected window
 (`start` + the `max_seconds` cap). The backend transcodes that window on demand to
