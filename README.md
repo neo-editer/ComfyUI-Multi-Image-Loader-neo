@@ -97,6 +97,12 @@ exclusive:
 modes. A range with `start > end` is swapped, and an empty range is reported in
 the info panel.
 
+**Fast decode (VHS-style).** Frames are streamed from ffmpeg as raw RGB and
+converted straight into the final float32 buffer, one frame at a time. There is
+no full-stream PPM buffering and no per-frame PNG cache, so startup is not
+dominated by image encoding/compression. Audio is only extracted when the source
+actually has an audio stream.
+
 **Splitting logic.** With duration $D$ and chunk length $L$:
 
 $$N = \left\lceil D / L \right\rceil, \qquad

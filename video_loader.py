@@ -34,7 +34,6 @@ from pathlib import Path
 
 import numpy as np
 import torch
-from PIL import Image
 from aiohttp import web
 from server import PromptServer
 import folder_paths
@@ -45,8 +44,6 @@ from .media_loader import (
     _cache_key,
     _ffmpeg_bin,
     _input_dir,
-    _parse_ppm_stream,
-    _write_frames,
     resolve_media_path,
 )
 
@@ -347,48 +344,37 @@ def build_range_plan(duration: float, range_start: float, range_end: float) -> d
 
 # ─── frame decoding ──────────────────────────────────────────────────────────
 
-def _cached_frames(cache_dir: Path):
-    if not cache_dir.is_dir():
-        return None
-    files = sorted(cache_dir.glob("frame_*.png"))
-    if not files:
-        return None
-    frames = []
-    for file in files:
-        try:
-            with Image.open(file) as im:
-                frames.append(im.convert("RGB"))
-        except Exception:
-            return None
-    return frames
+def extract_video_segment(path: Path, width: int, height: int, start: float,
+                          duration: float, fps: float = 0.0,
+                          max_frames: int = 0):
+    """Stream frames from ffmpeg as raw RGB and return a float32 array.
 
-
-def extract_video_segment(path: Path, start: float, duration: float,
-                          fps: float = 0.0, max_frames: int = 0,
-                          use_cache: bool = True):
-    """Decode ``duration`` seconds from ``start``.
+    Mirrors VHS's ffmpeg approach: ffmpeg emits ``rawvideo`` and we read one
+    frame's worth of bytes at a time.  This avoids buffering a complete PPM
+    stream in memory and avoids writing/reading per-frame PNGs (both were
+    very slow for long or high-resolution clips).
 
     ``fps = 0`` keeps the source frame rate.  A positive ``fps`` applies
     ffmpeg's ``fps`` filter, which resamples without changing the clip length.
-    Returns a list of RGB PIL images (empty on failure).
     """
     exe = _ffmpeg_bin()
+    empty = np.empty((0, 1, 1, 3), dtype=np.float32)
     if not exe:
         print("[NLV] ffmpeg not found - install ffmpeg or `pip install imageio-ffmpeg`.")
-        return []
+        return empty
+
+    if width <= 0 or height <= 0:
+        info = probe_video(path)
+        width = max(0, int(info.get("width") or 0))
+        height = max(0, int(info.get("height") or 0))
+    if width <= 0 or height <= 0:
+        print(f"[NLV] could not determine video dimensions for {path.name}")
+        return empty
 
     start = max(0.0, _as_float(start, 0.0))
     duration = max(0.0, _as_float(duration, 0.0))
     fps = max(0.0, _as_float(fps, 0.0))
     max_frames = max(0, int(max_frames or 0))
-
-    cache_dir = None
-    if use_cache:
-        tag = f"nseg|{start:.6f}|{duration:.6f}|{fps:.6f}|{max_frames}"
-        cache_dir = _input_dir() / CACHE_SUBFOLDER / _cache_key(path, tag)
-        frames = _cached_frames(cache_dir)
-        if frames:
-            return frames
 
     cmd = [exe, "-v", "error", "-nostdin"]
     # Accurate seek: -ss before -i decodes and discards up to the timestamp.
@@ -402,31 +388,86 @@ def extract_video_segment(path: Path, start: float, duration: float,
     cmd += ["-an", "-sn"]
     if max_frames > 0:
         cmd += ["-frames:v", str(max_frames)]
-    cmd += ["-f", "image2pipe", "-vcodec", "ppm", "-"]
+    cmd += ["-f", "rawvideo", "-pix_fmt", "rgb24", "-"]
+
+    frame_bytes = width * height * 3
+
+    # Preallocate the final float32 buffer when the frame count is known.
+    # (The +2 covers fps-filter rounding when no frame cap was supplied.)
+    expected = max_frames
+    if expected <= 0 and fps > 0 and duration > 0:
+        expected = int(math.ceil(duration * fps)) + 2
+
+    frames = None
+    if expected > 0:
+        try:
+            frames = np.empty((expected, height, width, 3), dtype=np.float32)
+        except MemoryError:
+            frames = None
+    collected = [] if frames is None else None
+    count = 0
 
     try:
-        proc = subprocess.run(cmd, capture_output=True)
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL
+        )
     except Exception as e:
         print(f"[NLV] ffmpeg failed to start: {e}")
-        return []
+        return empty
 
-    if proc.returncode != 0 or not proc.stdout:
-        err = (proc.stderr or b"").decode(errors="ignore").strip()
-        print(f"[NLV] ffmpeg decode failed for {path.name}: {err[:400]}")
-        return []
+    try:
+        while True:
+            data = proc.stdout.read(frame_bytes)
+            if not data or len(data) < frame_bytes:
+                break
+            raw_frame = np.frombuffer(data, dtype=np.uint8).reshape(
+                height, width, 3
+            )
+            if frames is not None and count < len(frames):
+                # uint8 -> float32 straight into the final buffer: no
+                # per-frame temporary and no second full-size copy.
+                np.divide(raw_frame, np.float32(255.0), out=frames[count],
+                          dtype=np.float32)
+            else:
+                frame = np.divide(raw_frame, np.float32(255.0), dtype=np.float32)
+                if frames is not None:
+                    # More frames than estimated: switch to a growable list.
+                    collected = list(frames[:count])
+                    frames = None
+                collected.append(frame)
+            count += 1
+            if max_frames > 0 and count >= max_frames:
+                break
+    finally:
+        try:
+            proc.stdout.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=5)
+        except Exception:
+            try:
+                proc.kill()
+            except Exception:
+                pass
 
-    frames = _parse_ppm_stream(proc.stdout)
-    if frames and cache_dir is not None:
-        rel = f"{CACHE_SUBFOLDER}/{cache_dir.name}"
-        _write_frames(frames, cache_dir, rel)
-    return frames
+    if frames is not None:
+        return frames[:count]
+    if collected:
+        return np.stack(collected, axis=0)
+    return empty
 
 
 def _frames_to_tensor(frames):
+    if frames is None:
+        return torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+    if isinstance(frames, np.ndarray):
+        if frames.ndim < 4 or frames.shape[0] == 0:
+            return torch.zeros((1, 64, 64, 3), dtype=torch.float32)
+        return torch.from_numpy(frames)
     if not frames:
         return torch.zeros((1, 64, 64, 3), dtype=torch.float32)
-    arrays = [np.array(frame.convert("RGB"), dtype=np.float32) / 255.0 for frame in frames]
-    return torch.from_numpy(np.stack(arrays, axis=0))
+    return torch.from_numpy(np.stack(frames, axis=0))
 
 
 # ─── audio ───────────────────────────────────────────────────────────────────
@@ -890,6 +931,8 @@ class NeoLoadVideoUpload:
 
         frames = extract_video_segment(
             path,
+            probe["width"],
+            probe["height"],
             start=plan["start"],
             duration=loaded_duration,
             fps=_as_float(force_fps, 0.0),
@@ -897,14 +940,15 @@ class NeoLoadVideoUpload:
         )
 
         images = _frames_to_tensor(frames)
-        frame_count = len(frames)
+        frame_count = int(frames.shape[0]) if isinstance(frames, np.ndarray) else len(frames)
         reported_fps = effective_fps
         if reported_fps <= 0 and frame_count > 0 and loaded_duration > 0:
             reported_fps = frame_count / loaded_duration
 
         # Audio for the same window as the frames (cap included).  A silent
         # track keeps the AUDIO socket valid for videos without an audio stream.
-        audio = extract_audio_segment(path, plan["start"], loaded_duration)
+        audio = (extract_audio_segment(path, plan["start"], loaded_duration)
+                 if probe["has_audio"] else None)
         audio_silent = audio is None
         if audio is None:
             audio = silent_audio(loaded_duration)
