@@ -163,7 +163,7 @@ def _parse_ppm_stream(data: bytes):
     return frames
 
 
-def extract_video_frames(path: Path, fps: float, max_frames: int):
+def extract_video_frames(path: Path, fps: float, max_frames: int, start: float = 0.0):
     """Decode up to ``max_frames`` frames sampled at ``fps`` using ffmpeg."""
     exe = _ffmpeg_bin()
     if not exe:
@@ -173,8 +173,11 @@ def extract_video_frames(path: Path, fps: float, max_frames: int):
 
     fps = max(0.1, float(fps))
     max_frames = max(1, int(max_frames))
-    cmd = [
-        exe, "-v", "error", "-nostdin",
+    start = max(0.0, float(start or 0.0))
+    cmd = [exe, "-v", "error", "-nostdin"]
+    if start > 0:
+        cmd += ["-ss", f"{start:.6f}"]
+    cmd += [
         "-i", str(path),
         "-vf", f"fps={fps}",
         "-frames:v", str(max_frames),
@@ -268,11 +271,11 @@ def expand_media(filename: str, custom_path: str = "", video_fps: float = 8.0,
     return [_ensure_local_copy(path)]
 
 
-def media_poster_frame(path: Path):
+def media_poster_frame(path: Path, time: float = 0.0):
     """Return a single representative frame for thumbnails/previews."""
     ext = path.suffix.lower()
     if ext in VIDEO_EXTS:
-        frames = extract_video_frames(path, 1.0, 1)
+        frames = extract_video_frames(path, 1.0, 1, start=max(0.0, float(time or 0.0)))
         return frames[0] if frames else None
     try:
         with Image.open(path) as im:
@@ -301,6 +304,10 @@ async def media_thumb_handler(request):
     except ValueError:
         max_px = 512
     max_px = max(32, min(4096, max_px))
+    try:
+        time = float(request.query.get("time", "0"))
+    except ValueError:
+        time = 0.0
 
     if not filename:
         return web.Response(status=400, text="Missing filename")
@@ -311,7 +318,7 @@ async def media_thumb_handler(request):
         path = resolve_media_path(filename, custom_path)
         if path is None:
             return None
-        img = media_poster_frame(path)
+        img = media_poster_frame(path, time=time)
         if img is None:
             return None
 

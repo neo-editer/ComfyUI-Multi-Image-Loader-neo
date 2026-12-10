@@ -22,7 +22,8 @@
 2.  **`neo - Multi Media Loader`** (`NeoMultiMediaLoader`): same node and features, but the drop zone also accepts **videos** (mp4, webm, mov, mkv, avi…) and **animated GIF / WebP**. Videos are decoded into frames with `ffmpeg` and then fed through the exact same pipeline as still images.
 3.  **`neo - Get Native Image From List`**: picks one image out of the native (per-image original size) list output.
 4.  **`neo - Scale Control`**, **`neo - From Batch to Grid`**: downstream helpers.
-5.  **JavaScript Extension**: injects the custom drag-and-drop / file-picker widget into the ComfyUI graph.
+5.  **`neo - Load Video (Upload)`** (`NeoLoadVideoUpload`): dedicated video loader with upload button, chunk splitting, duration-preserving fps forcing and a seconds-based frame cap.
+6.  **JavaScript Extension**: injects the custom drag-and-drop / file-picker widget into the ComfyUI graph.
 
 ### ✂️ Keep proportion (`keep_proportion`)
 
@@ -60,6 +61,52 @@ independent of the workflow JSON.
 
 Decoded frames are cached under `ComfyUI/input/mil_frames/<hash>/`, keyed by the video's
 path, size, mtime and sampling settings — re-running does not re-decode.
+
+### 🎬 Load Video (Upload) — splitting, fps and cap
+
+`neo - Load Video (Upload)` decodes a single video into an `IMAGE` batch. The node
+has an **⬆ Upload video** button and a dropdown of the videos found in
+`ComfyUI/input` (or `custom_path`). It outputs `images`, `frame_count`, `fps`,
+`info` and `audio`; the info panel on the node shows the split plan before
+you run.
+
+| Widget | Default | Meaning |
+|---|---|---|
+| `chunk_length` | `10.0` | Length of each chunk in seconds |
+| `chunk` | `1` | Which part to load (1-based). `-1` = whole video |
+| `force_fps` | `0.0` | `0` = source fps; e.g. `12` resamples to 12 fps |
+| `max_seconds` | `10.0` | Decode at most this many seconds of the chunk; `0` = no cap |
+
+**Splitting logic.** With duration $D$ and chunk length $L$:
+
+$$N = \left\lceil D / L \right\rceil, \qquad
+  \text{last} = D - (N-1)L$$
+
+So a 40 s video with $L = 13$ gives 4 chunks: 13 + 13 + 13 + **1 s**. The node panel
+displays the chunk count, the shorter last chunk, the selected range and the time
+remaining after it. Values of `chunk` outside `1..N` are clamped to the last chunk.
+
+**`force_fps` keeps duration.** It uses ffmpeg's `fps` filter, which duplicates or
+drops frames to hit the target rate without retiming the clip: 24 fps × 5 s = 120
+frames becomes 12 fps × 5 s = 60 frames (still 5 s). Sampling and chunking compose —
+chunk boundaries are computed first, then the chunk is resampled.
+
+**`max_seconds` is a time cap, not a frame cap.** It limits how much of the selected
+chunk is decoded (e.g. a 13 s chunk with `max_seconds = 5` loads 5 s). Frames are
+derived from `loaded_seconds × fps` only to stop ffmpeg early; the cap itself stays
+constant when the fps changes.
+
+**Preview.** The node embeds a video player for the exact selected window
+(`start` + the `max_seconds` cap). The backend transcodes that window on demand to
+a small H.264/AAC MP4 and caches it under `ComfyUI/input/mil_frames/previews/`.
+The poster frame is pulled at the chunk start. Previews are capped at 30 s so a
+long chunk doesn't trigger a huge transcode; the video itself is still loaded at
+full selected length.
+
+**Audio.** The `audio` output covers the same window as the frames and is
+resampled to 44.1 kHz stereo for broad node compatibility. Videos without an audio
+track return a silent track of matching duration, so the `AUDIO` socket is always
+valid. The node panel reports the actual audio rate/channels.
 
 ### 📁 Custom path (`custom_path`)
 
