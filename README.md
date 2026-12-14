@@ -12,7 +12,7 @@
 *   **Keep Proportion Fit**: The `keep_proportion` widget harmonizes inconsistent image dimensions with `stretch`, `resize`, `pad`, `crop` or `original`, plus a `crop_position` anchor (`center`, `top`, `bottom`, `left`, `right`).
 *   **Persistent Storage**: The list of uploaded images is saved directly in your ComfyUI workflow JSON for easy multi-session work.
 *   **Saved Image Groups**: The *Multi Image Multi Out* node can save the current image list as a reusable group (`💾 Save`) and restore or delete it later from the dropdown.
-*   **Visual Previews**: (Coming Soon/Frontend) Interactive thumbnail previews for managed assets.
+*   **Visual Previews**: The *Multi Image Multi Out* list shows a thumbnail for every loaded image, in output order.
 
 ---
 

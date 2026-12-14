@@ -1,7 +1,7 @@
 /**
  * Multi Image Multi Out / Get Multi Out — frontend extension
  *
- * Multi Image Multi Out: a plain ordered list (no thumbnails) where the row
+ * Multi Image Multi Out: an ordered list (with small thumbnails) where the row
  * order IS the output order: row 1 → image_1, row 2 → image_2, … (max 10),
  * plus a trailing `images` output carrying the processed batch.
  *
@@ -61,6 +61,8 @@ function injectStyles() {
       border-radius:4px;padding:3px 5px}
     .mimo-idx{flex:0 0 auto;width:22px;height:18px;display:flex;align-items:center;justify-content:center;
       border-radius:3px;background:#3a6ea5;color:#fff;font-weight:600;font-size:10px}
+    .mimo-thumb{flex:0 0 auto;width:24px;height:24px;object-fit:cover;border-radius:3px;
+      background:#1e1e1e;border:1px solid #3a3a3a}
     .mimo-name{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;
       color:#cfcfcf;direction:rtl;text-align:left}
     .mimo-btn{flex:0 0 auto;width:18px;height:18px;line-height:16px;text-align:center;padding:0;
@@ -87,6 +89,14 @@ async function uploadFiles(files) {
   const json = await resp.json();
   if (!json.success) throw new Error(json.error || "Unknown upload error");
   return json.files || [];
+}
+
+/** Thumbnail URL for a filename in ComfyUI's input folder (subfolders allowed). */
+function thumbURL(name) {
+  const slash = Math.max(name.lastIndexOf("/"), name.lastIndexOf("\\"));
+  const filename = slash >= 0 ? name.slice(slash + 1) : name;
+  const subfolder = slash >= 0 ? name.slice(0, slash) : "";
+  return `/view?filename=${encodeURIComponent(filename)}&type=input&subfolder=${encodeURIComponent(subfolder)}`;
 }
 
 function getListWidget(node) {
@@ -460,6 +470,13 @@ function createListElement(node) {
         idx.textContent = String(i + 1);
         idx.title = `Output: image_${i + 1}`;
 
+        const thumb = document.createElement("img");
+        thumb.className = "mimo-thumb";
+        thumb.src = thumbURL(name);
+        thumb.loading = "lazy";
+        thumb.alt = "";
+        thumb.addEventListener("error", () => thumb.remove());
+
         const label = document.createElement("span");
         label.className = "mimo-name";
         label.textContent = name;
@@ -467,6 +484,7 @@ function createListElement(node) {
 
         row.append(
           idx,
+          thumb,
           label,
           makeButton("↑", "Move up", () => move(i, -1), i === 0),
           makeButton("↓", "Move down", () => move(i, 1), i === files.length - 1),
