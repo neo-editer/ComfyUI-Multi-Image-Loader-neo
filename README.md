@@ -79,6 +79,9 @@ shows the split plan before you run.
 | `range_end` | `0.0` | Range mode end in seconds; `0` = end of video |
 | `force_fps` | `0.0` | `0` = source fps; e.g. `12` resamples to 12 fps |
 | `max_seconds` | `10.0` | Decode at most this many seconds of the selection; `0` = no cap |
+| `blank_seconds` | `0.0` | Insert blank frames next to the selection (duration in seconds); `0` = off |
+| `blank_position` | `before` | Where the blanks go: `before`, `after`, or `both` (that many seconds on each side) |
+| `blank_color` | `black` | Colour of the inserted frames (`black` / `white`) |
 
 **Selecting a chunk.** The numeric chunk field is hidden. Once a video is
 selected, the **Part** dropdown is filled from its duration, e.g.

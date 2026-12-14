@@ -849,6 +849,22 @@ class NeoLoadVideoUpload:
                     "step": 0.1, "display": "number",
                     "tooltip": "Range mode: end time in seconds. 0 = end of video.",
                 }),
+                "blank_seconds": ("FLOAT", {
+                    "default": 0.0, "min": 0.0, "max": 100000.0,
+                    "step": 0.1, "display": "number",
+                    "tooltip": "Insert this many seconds of blank frames next to "
+                               "the selected chunk/range. 0 = off. With "
+                               "'both', that many seconds are added on each side.",
+                }),
+                "blank_position": (["before", "after", "both"], {
+                    "default": "before",
+                    "tooltip": "Where the blank frames go relative to the "
+                               "loaded chunk/range.",
+                }),
+                "blank_color": (["black", "white"], {
+                    "default": "black",
+                    "tooltip": "Colour of the inserted blank frames.",
+                }),
             },
             "optional": {
                 "custom_path": ("STRING", {
@@ -869,7 +885,8 @@ class NeoLoadVideoUpload:
     @classmethod
     def IS_CHANGED(cls, video="", chunk_length=10.0, chunk=1, force_fps=0.0,
                    max_seconds=10.0, custom_path="", selection_mode="chunk",
-                   range_start=0.0, range_end=0.0):
+                   range_start=0.0, range_end=0.0, blank_seconds=0.0,
+                   blank_position="before", blank_color="black"):
         mtime = "none"
         path = resolve_media_path(video, custom_path)
         if path is not None:
@@ -880,12 +897,14 @@ class NeoLoadVideoUpload:
                 pass
         return (
             f"{video}|{chunk_length}|{chunk}|{force_fps}|{max_seconds}|"
-            f"{custom_path}|{selection_mode}|{range_start}|{range_end}|{mtime}"
+            f"{custom_path}|{selection_mode}|{range_start}|{range_end}|"
+            f"{blank_seconds}|{blank_position}|{blank_color}|{mtime}"
         )
 
     def load_video(self, video="", chunk_length=10.0, chunk=1, force_fps=0.0,
                    max_seconds=10.0, custom_path="", selection_mode="chunk",
-                   range_start=0.0, range_end=0.0):
+                   range_start=0.0, range_end=0.0, blank_seconds=0.0,
+                   blank_position="before", blank_color="black"):
         video = (video or "").strip()
         if not video:
             raise ValueError(
@@ -940,10 +959,33 @@ class NeoLoadVideoUpload:
         )
 
         images = _frames_to_tensor(frames)
-        frame_count = int(frames.shape[0]) if isinstance(frames, np.ndarray) else len(frames)
+        frame_count = int(images.shape[0])
         reported_fps = effective_fps
         if reported_fps <= 0 and frame_count > 0 and loaded_duration > 0:
             reported_fps = frame_count / loaded_duration
+
+        # Blank frames (opt-in): pad the batch, keep reported fps based on the
+        # real frames so frame_count / loaded_duration stays truthful.
+        source_frame_count = frame_count
+        pad_fps = reported_fps if reported_fps > 0 else source_fps
+        pad_seconds = max(0.0, _as_float(blank_seconds, 0.0))
+        pad_position = str(blank_position or "before").strip().lower()
+        if pad_position not in ("before", "after", "both"):
+            pad_position = "before"
+        pad_frames = int(round(pad_seconds * pad_fps)) if pad_seconds > 0 and pad_fps > 0 else 0
+        pad_before = pad_frames > 0 and pad_position in ("before", "both")
+        pad_after = pad_frames > 0 and pad_position in ("after", "both")
+        if pad_frames > 0:
+            level = 1.0 if str(blank_color).strip().lower() == "white" else 0.0
+            blank = torch.full(
+                (pad_frames, images.shape[1], images.shape[2], images.shape[3]),
+                level, dtype=images.dtype,
+            )
+            images = torch.cat(
+                ([blank] if pad_before else []) + [images] + ([blank] if pad_after else []),
+                dim=0,
+            )
+            frame_count = int(images.shape[0])
 
         # Audio for the same window as the frames (cap included).  A silent
         # track keeps the AUDIO socket valid for videos without an audio stream.
@@ -957,6 +999,19 @@ class NeoLoadVideoUpload:
         else:
             audio_channels = int(audio["waveform"].shape[1])
             audio_rate = int(audio["sample_rate"])
+
+        # Keep audio aligned with the padded frames (silence where the blanks are).
+        if pad_frames > 0:
+            pad_wave = silent_audio(pad_seconds, audio_rate, audio_channels)["waveform"]
+            audio = {
+                "waveform": torch.cat(
+                    ([pad_wave] if pad_before else [])
+                    + [audio["waveform"]]
+                    + ([pad_wave] if pad_after else []),
+                    dim=-1,
+                ),
+                "sample_rate": audio_rate,
+            }
 
         info_lines = [
             f"{path.name}: {probe['duration']:.2f}s @ {source_fps:.2f}fps"
@@ -998,9 +1053,18 @@ class NeoLoadVideoUpload:
                 f"Cap: {cap:.2f}s of {chunk_duration:.2f}s loaded"
             )
         info_lines.append(
-            f"Loaded {frame_count} frame(s) = {loaded_duration:.2f}s"
+            f"Loaded {source_frame_count} frame(s) = {loaded_duration:.2f}s"
             + (f" @ {reported_fps:.2f}fps" if reported_fps > 0 else "")
         )
+        if pad_frames > 0:
+            sides = "before+after" if pad_before and pad_after else ("before" if pad_before else "after")
+            info_lines.append(
+                f"Blank: {pad_frames} {blank_color} frame(s) ({pad_seconds:.2f}s) {sides}"
+            )
+            total_seconds = loaded_duration + pad_seconds * ((1 if pad_before else 0) + (1 if pad_after else 0))
+            info_lines.append(
+                f"Output {frame_count} frame(s) = {total_seconds:.2f}s"
+            )
         if probe["has_audio"] and not audio_silent:
             info_lines.append(
                 f"Audio: {audio_rate} Hz, {audio_channels} ch ({loaded_duration:.2f}s)"
@@ -1033,12 +1097,20 @@ class NeoLoadVideoUpload:
             "effective_fps": reported_fps,
             "max_seconds": cap,
             "loaded_duration": loaded_duration,
-            "frame_count": frame_count,
+            # UI label pairs frames with the source window, so report the real
+            # decoded count; the padded total is separate.
+            "frame_count": source_frame_count,
+            "output_frame_count": frame_count,
             "has_audio": bool(probe["has_audio"]),
             "audio_silent": bool(audio_silent),
             "audio_rate": audio_rate,
             "audio_channels": audio_channels,
             "audio_duration": loaded_duration,
+            "blank_seconds": pad_seconds,
+            "blank_position": pad_position,
+            "blank_color": str(blank_color).strip().lower(),
+            "blank_frames": pad_frames,
+            "source_frame_count": source_frame_count,
             "warning": plan["warning"],
             "info": info_text,
         }
