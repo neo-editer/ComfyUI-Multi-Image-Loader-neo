@@ -61,6 +61,13 @@ function injectStyles() {
     .nlv-btn.up:hover:not(:disabled){background:#37608a;color:#fff}
     .nlv-status{font-size:10px;color:#8a8a8a;min-height:12px}
     .nlv-status.err{color:#e08a8a}
+    .nlv-prog{display:none;height:4px;background:#262626;border-radius:2px;overflow:hidden}
+    .nlv-prog.on{display:block}
+    .nlv-prog>i{display:block;height:100%;width:0;
+      background:linear-gradient(90deg,#4a7ba8,#7fb2e0);transition:width .12s linear}
+    .nlv-prog.done>i{width:100%!important;background:#4a7ba8;
+      animation:nlv-pulse 1s ease-in-out infinite}
+    @keyframes nlv-pulse{50%{opacity:.35}}
     .nlv-info{background:#242424;border:1px solid #3a3a3a;border-radius:5px;padding:5px 7px;
       display:flex;flex-direction:column;gap:2px;font:11px/1.35 system-ui,-apple-system,sans-serif;
       color:#b9c9d8;max-height:160px;overflow:auto;min-height:54px}
@@ -96,6 +103,35 @@ async function fetchVideos(node) {
   if (!resp.ok) throw new Error(`list failed: ${resp.status}`);
   const json = await resp.json();
   return Array.isArray(json.videos) ? json.videos.filter((v) => typeof v === "string") : [];
+}
+
+/** POST a FormData with upload progress (fetch can't report it). */
+function uploadWithProgress(form, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", UPLOAD_URL);
+    xhr.upload.addEventListener("progress", (e) => {
+      if (e.lengthComputable && e.total > 0) onProgress(e.loaded / e.total);
+    });
+    xhr.addEventListener("load", () => {
+      let json = {};
+      try {
+        json = JSON.parse(xhr.responseText || "{}");
+      } catch {
+        reject(new Error(`bad response (HTTP ${xhr.status})`));
+        return;
+      }
+      if (xhr.status < 200 || xhr.status >= 300) {
+        reject(new Error(json.error || `HTTP ${xhr.status}`));
+        return;
+      }
+      onProgress(1);
+      resolve(json);
+    });
+    xhr.addEventListener("error", () => reject(new Error("network error")));
+    xhr.addEventListener("abort", () => reject(new Error("upload cancelled")));
+    xhr.send(form);
+  });
 }
 
 async function fetchInfo(node, video) {
@@ -532,6 +568,12 @@ app.registerExtension({
       const status = document.createElement("div");
       status.className = "nlv-status";
 
+      const prog = document.createElement("div");
+      prog.className = "nlv-prog";
+      prog.title = "Upload progress";
+      const progFill = document.createElement("i");
+      prog.appendChild(progFill);
+
       const info = document.createElement("div");
       info.className = "nlv-info";
       info.innerHTML = `<span class="dim">No video selected — upload or pick one above.</span>`;
@@ -558,7 +600,7 @@ app.registerExtension({
       hint.textContent = "Drop a video anywhere on this node";
 
       pickRow.append(select, refreshBtn, uploadBtn);
-      root.append(pickRow, partRow, preview, hint, status, info);
+      root.append(pickRow, partRow, prog, preview, hint, status, info);
       root.append(fileInput);
       root.title = "Drop a video anywhere on this node to upload it";
 
@@ -576,7 +618,7 @@ app.registerExtension({
         getValue() { return ""; },
         setValue() {},
         computeSize(width) {
-          return [width || node.size?.[0] || 380, 405];
+          return [width || node.size?.[0] || 380, 415];
         },
       });
 
@@ -817,12 +859,19 @@ app.registerExtension({
         if (!files?.length) return;
         uploadBtn.disabled = true;
         setStatus(`Uploading ${files.length} file(s)…`);
+        prog.classList.add("on");
+        prog.classList.remove("done");
+        progFill.style.width = "0%";
         try {
           const form = new FormData();
           for (const file of files) form.append("images", file, file.name);
-          const resp = await fetch(UPLOAD_URL, { method: "POST", body: form });
-          if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-          const json = await resp.json();
+          const json = await uploadWithProgress(form, (frac) => {
+            const pct = Math.round(frac * 100);
+            progFill.style.width = `${pct}%`;
+            // 100% = bytes sent; the server is still saving the file.
+            if (pct >= 100) prog.classList.add("done");
+            setStatus(`Uploading ${files.length} file(s)… ${pct}%`);
+          });
           if (!json.success) throw new Error(json.error || "upload failed");
 
           const uploaded = (json.files || []).filter((name) => isVideoName(name));
@@ -838,6 +887,8 @@ app.registerExtension({
           setStatus(`Upload failed: ${err.message}`, true);
         } finally {
           uploadBtn.disabled = false;
+          prog.classList.remove("on", "done");
+          progFill.style.width = "0%";
           root.classList.remove("nlv-drop");
         }
       };
