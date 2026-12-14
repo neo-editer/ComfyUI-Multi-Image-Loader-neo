@@ -1932,7 +1932,7 @@ class MultiImageMultiOut:
         padding → no scaling, centered on the canvas, padded with padding_color
     """
 
-    MAX_OUTPUTS = 10
+    MAX_OUTPUTS = 30
     UPLOADED_FILES_KEY = "image_list"
 
     @classmethod
@@ -1945,7 +1945,7 @@ class MultiImageMultiOut:
                 "padding_color": (["gray", "black", "white", "red", "green", "blue", "yellow", "magenta", "cyan"],
                                   {"default": "gray"}),
                 # Keep this many output sockets alive even when fewer images are loaded.
-                "fixed_outputs": ("INT", {"default": 0, "min": 0, "max": 10, "step": 1, "display": "number"}),
+                "fixed_outputs": ("INT", {"default": 0, "min": 0, "max": 30, "step": 1, "display": "number"}),
             },
             "optional": {
                 # JSON list of filenames, in output order. Managed by the JS extension.
@@ -1987,7 +1987,7 @@ class MultiImageMultiOut:
             arr = np.array(img).astype(np.float32) / 255.0
             tensors.append(torch.from_numpy(arr).unsqueeze(0))
 
-        # Must match the frontend: sockets = clamp(max(images, fixed_outputs), 0, 10)
+        # Must match the frontend: sockets = clamp(max(images, fixed_outputs), 0, 30)
         socket_count = min(self.MAX_OUTPUTS, max(len(tensors), max(0, int(fixed_outputs or 0))))
         sockets = [
             tensors[i] if i < len(tensors) else ExecutionBlocker(None)
@@ -2012,13 +2012,13 @@ class GetMultiOut:
     them are skipped instead of receiving an empty image.
     """
 
-    MAX_OUTPUTS = 10
+    MAX_OUTPUTS = 30
 
     @classmethod
     def INPUT_TYPES(cls):
         return {
             "required": {
-                "fixed_outputs": ("INT", {"default": 5, "min": 0, "max": 10, "step": 1, "display": "number"}),
+                "fixed_outputs": ("INT", {"default": 5, "min": 0, "max": 30, "step": 1, "display": "number"}),
             },
             "optional": {
                 # Processed batch from Multi Image Multi Out.

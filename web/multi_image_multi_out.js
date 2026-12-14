@@ -2,10 +2,10 @@
  * Multi Image Multi Out / Get Multi Out — frontend extension
  *
  * Multi Image Multi Out: an ordered list (with small thumbnails) where the row
- * order IS the output order: row 1 → image_1, row 2 → image_2, … (max 10),
+ * order IS the output order: row 1 → image_1, row 2 → image_2, … (max 30),
  * plus a trailing `images` output carrying the processed batch.
  *
- * Socket count = clamp(max(images, fixed_outputs), 0, 10). Slots with no image
+ * Socket count = clamp(max(images, fixed_outputs), 0, 30). Slots with no image
  * are labelled "(empty)" and the backend returns an ExecutionBlocker for them,
  * so whatever is connected downstream is skipped instead of erroring.
  *
@@ -19,7 +19,7 @@ import { app } from "../../scripts/app.js";
 const NODE_TYPE   = "NeoMultiImageMultiOut";
 const GET_NODE_TYPE = "NeoGetMultiOut";
 const UPLOAD_URL  = "/multi_image_loader/upload";
-const MAX_OUTPUTS = 10;
+const MAX_OUTPUTS = 30;
 const LIST_WIDGET = "image_list";
 const IMAGES_OUT  = "images";
 
@@ -223,7 +223,7 @@ function insertImageSocket(node, name) {
 }
 
 /**
- * Sockets = clamp(max(images, fixed_outputs), 0, 10) image outputs + the
+ * Sockets = clamp(max(images, fixed_outputs), 0, 30) image outputs + the
  * always-present processed batch at the end.
  */
 function syncOutputs(node, imageCount) {
@@ -670,7 +670,7 @@ app.registerExtension({
         }
       }, 0);
 
-      // New nodes start with the 10 declared sockets → trim to current list.
+      // New nodes start with the 30 declared sockets → trim to current list.
       syncOutputs(node, readFiles(node).length);
       el._mimoRefresh?.();
 
@@ -727,7 +727,7 @@ app.registerExtension({
         return [240, 140];
       };
 
-      // Trim the 10 declared sockets down to fixed_outputs.
+      // Trim the 30 declared sockets down to fixed_outputs.
       syncGetOutputs(node);
 
       setTimeout(() => {
