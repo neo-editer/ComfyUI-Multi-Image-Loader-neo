@@ -13,6 +13,7 @@
 *   **Persistent Storage**: The list of uploaded images is saved directly in your ComfyUI workflow JSON for easy multi-session work.
 *   **Saved Image Groups**: The *Multi Image Multi Out* node can save the current image list as a reusable group (`💾 Save`) and restore or delete it later from the dropdown.
 *   **Visual Previews**: The *Multi Image Multi Out* list shows a thumbnail for every loaded image, in output order.
+*   **Multi-Tab Prompt**: A native-style multiline prompt box with clickable tabs — add, rename or remove tabs while keeping a single `STRING` output for the active tab.
 
 ---
 
@@ -23,7 +24,8 @@
 3.  **`neo - Get Native Image From List`**: picks one image out of the native (per-image original size) list output.
 4.  **`neo - Scale Control`**, **`neo - From Batch to Grid`**: downstream helpers.
 5.  **`neo - Load Video (Upload)`** (`NeoLoadVideoUpload`): dedicated video loader with upload button, chunk splitting, duration-preserving fps forcing and a seconds-based frame cap.
-6.  **JavaScript Extension**: injects the custom drag-and-drop / file-picker widget into the ComfyUI graph.
+6.  **`neo - Multi-Tab Prompt`** (`NeoPromptTabs`): native-style multiline text box with clickable prompt tabs and a single `STRING` output for the active tab.
+7.  **JavaScript Extension**: injects the custom drag-and-drop / file-picker widget into the ComfyUI graph.
 
 ### ✂️ Keep proportion (`keep_proportion`)
 
@@ -50,6 +52,25 @@ The *Multi Image Multi Out* node keeps a reusable library of image lists:
 
 Groups live in browser `localStorage` (`mimo_groups_v1`), so they are per-machine and
 independent of the workflow JSON.
+
+### 📑 Multi-Tab Prompt
+
+**`neo - Multi-Tab Prompt`** (category `Latentnaut/Text`) behaves like the native
+*Text (Multiline)* primitive, but holds several prompts in one node:
+
+*   **Click a tab** to make it active. The `STRING` output always evaluates to
+    the text of the active tab.
+*   **`+`** adds a new tab named with the next free number (`2`, `3`, …) and
+    switches to it. Tabs start with numeric names `1`, `2`, …
+*   **`×`** removes a tab. The last remaining tab cannot be removed.
+*   **Double-click a tab name** (or focus a tab and press `F2`) to rename it;
+    `Enter` commits, `Esc` cancels.
+*   The footer shows which tab is currently sent to the output and its character
+    count.
+
+All tabs and the active selection are stored in the workflow, so every prompt
+survives saving, loading and duplicating the workflow. Each tab keeps its full
+multiline text, and the node can be resized like any other ComfyUI node.
 
 ### 🎬 Multi Media Loader — video options
 
