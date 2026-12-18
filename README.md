@@ -72,6 +72,21 @@ Route images from a batch to separate output sockets.
 
 ![Get Multi Out node](images_nodes/multi_out.jpg)
 
+### Scale Image to Total Pixels (Info)
+
+Calculates a target width and height like ComfyUI's native **Scale Image to
+Total Pixels**, while passing the input image through unchanged. Set width and
+height multipliers to adjust the calculated dimensions:
+
+- **Pre resize** independently multiplies the source width and/or height before
+  calculating the target megapixel size. For example, a 512 × 512 image with
+  width ×2 becomes a virtual 1024 × 512 shape; at 0.7 MP, the output dimensions
+  are about 1212 × 606 (with 1-pixel steps).
+- **Post resize** applies multipliers to the calculated dimensions (for example,
+  `420 × 420` becomes `420 × 840` with height ×2).
+
+Outputs the unchanged image, target width, and target height.
+
 ### Other nodes
 
 - **Load Multiple Images - Legacy** — retained for existing workflows.

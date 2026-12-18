@@ -6,6 +6,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageOps, ImageDraw
 from pathlib import Path
+from .image_dimensions import calculate_target_dimensions
 from server import PromptServer
 from aiohttp import web
 import folder_paths
@@ -1841,16 +1842,65 @@ class GetMultiOut:
         )
 
 
+# ─── Scale Image to Total Pixels (Info) ──────────────────────────────────────
+
+class ScaleImageToTotalPixelsInfo:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "image": ("IMAGE",),
+                "megapixels": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 16.0, "step": 0.01}),
+                "multiply_width": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 16.0, "step": 0.01}),
+                "multiply_height": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 16.0, "step": 0.01}),
+                "multiply_mode": (["pre resize", "post resize"], {"default": "post resize"}),
+                "resolution_steps": ("INT", {
+                    "default": 1, "min": 1, "max": 256, "step": 1, "display": "number", "advanced": True,
+                }),
+            }
+        }
+
+    RETURN_TYPES = ("IMAGE", "INT", "INT")
+    RETURN_NAMES = ("image", "width", "height")
+    FUNCTION = "calculate"
+    CATEGORY = "image/upscaling"
+
+    def calculate(
+        self,
+        image,
+        megapixels=1.0,
+        multiply_width=1.0,
+        multiply_height=1.0,
+        multiply_mode="post resize",
+        resolution_steps=1,
+    ):
+        if image.ndim != 4:
+            raise ValueError("Expected an IMAGE tensor with [batch, height, width, channels] dimensions.")
+        height, width = image.shape[1:3]
+        target_width, target_height = calculate_target_dimensions(
+            width,
+            height,
+            megapixels,
+            resolution_steps,
+            multiply_width,
+            multiply_height,
+            multiply_mode,
+        )
+        return image, target_width, target_height
+
+
 # ─── Registrations ────────────────────────────────────────────────────────────
 
 NODE_CLASS_MAPPINGS = {
     "NeoMultiImageLoader": MultiImageLoader,
     "NeoMultiImageMultiOut": MultiImageMultiOut,
     "NeoGetMultiOut": GetMultiOut,
+    "NeoScaleImageToTotalPixelsInfo": ScaleImageToTotalPixelsInfo,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "NeoMultiImageLoader": "Load Multiple Images - Legacy",
     "NeoMultiImageMultiOut": "Multi Image Multi Out",
     "NeoGetMultiOut": "Get Multi Out",
+    "NeoScaleImageToTotalPixelsInfo": "Scale Image to Total Pixels (Info)",
 }
