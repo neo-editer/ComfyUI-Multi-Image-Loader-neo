@@ -29,14 +29,14 @@ const MAX_NAME_LEN = 40;
 const HIDDEN_WIDGETS = new Set([TABS_WIDGET, ACTIVE_WIDGET]);
 
 // Classic canvas layout constants (same approach as the other neo nodes).
-const NODE_HEADER_H = 30;
-const NODE_SLOT_H = 22;
-const NODE_PADDING_V = 12;
 const MIN_EDITOR_H = 120;
 const DEFAULT_NODE_W = 380;
 const DEFAULT_NODE_H = 330;
 const MIN_NODE_W = 280;
 const MIN_NODE_H = 200;
+// DOM widgets default to a 10px margin on every side. Keep it tiny so the
+// editor sits almost edge-to-edge like the native Text (Multiline) node.
+const DOM_MARGIN = 2;
 
 // ─── styles ──────────────────────────────────────────────────────────────────
 
@@ -45,45 +45,46 @@ function injectStyles() {
   const style = document.createElement("style");
   style.id = "npt-style";
   style.textContent = `
-    .npt-root{display:flex;flex-direction:column;gap:5px;box-sizing:border-box;height:100%;
-      min-height:0;padding:5px 4px 3px;font:11px/1.35 system-ui,-apple-system,sans-serif;
+    .npt-root{display:flex;flex-direction:column;gap:2px;box-sizing:border-box;
+      width:100%;height:100%;min-height:0;padding:0 1px 1px;
+      font:11px/1.35 system-ui,-apple-system,sans-serif;
       color:#d8d8d8;user-select:none}
-    .npt-bar{display:flex;align-items:stretch;gap:4px;flex:0 0 auto;min-width:0}
+    .npt-bar{display:flex;align-items:stretch;gap:2px;flex:0 0 auto;min-width:0}
     .npt-tabs{display:flex;align-items:flex-end;gap:2px;flex:1 1 auto;min-width:0;overflow-x:auto;
-      overflow-y:hidden;scrollbar-width:thin;padding-bottom:1px}
-    .npt-tabs::-webkit-scrollbar{height:4px}
+      overflow-y:hidden;scrollbar-width:thin}
+    .npt-tabs::-webkit-scrollbar{height:3px}
     .npt-tabs::-webkit-scrollbar-thumb{background:#444;border-radius:2px}
-    .npt-tab{display:flex;align-items:center;gap:2px;flex:0 0 auto;max-width:180px;
+    .npt-tab{display:flex;align-items:center;gap:1px;flex:0 0 auto;max-width:180px;
       background:#2a2a2a;color:#9f9f9f;border:1px solid #3d3d3d;border-bottom-color:#4a4a4a;
-      border-radius:5px 5px 0 0;padding:4px 5px 4px 8px;cursor:pointer;outline:none;
+      border-radius:4px 4px 0 0;padding:2px 3px 2px 6px;cursor:pointer;outline:none;
       transition:background .1s,color .1s,border-color .1s}
     .npt-tab:hover{background:#323232;color:#d0d0d0}
     .npt-tab.active{background:#34495e;color:#fff;border-color:#5a8fc4;
       box-shadow:inset 0 2px 0 #6aa6e0;font-weight:600}
     .npt-tab:focus-visible{box-shadow:0 0 0 1px #6aa6e0}
     .npt-tab-label{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;
-      line-height:16px;max-width:124px}
-    .npt-x{flex:0 0 auto;width:16px;height:16px;padding:0;margin:0;border:0;border-radius:3px;
-      background:transparent;color:#8a8a8a;font:12px/16px system-ui,sans-serif;cursor:pointer;
+      line-height:14px;max-width:124px}
+    .npt-x{flex:0 0 auto;width:14px;height:14px;padding:0;margin:0;border:0;border-radius:3px;
+      background:transparent;color:#8a8a8a;font:11px/14px system-ui,sans-serif;cursor:pointer;
       text-align:center}
     .npt-tab:hover .npt-x,.npt-tab.active .npt-x{color:#b8c8d8}
     .npt-x:hover{background:#8a3030;color:#fff!important}
-    .npt-add{flex:0 0 auto;width:26px;margin-bottom:1px;padding:0;border:1px solid #4a7ba8;
-      border-radius:4px;background:#2d4a6b;color:#dce9f7;font:600 16px/1 system-ui,sans-serif;
+    .npt-add{flex:0 0 auto;width:20px;margin-bottom:0;padding:0;border:1px solid #4a7ba8;
+      border-radius:4px;background:#2d4a6b;color:#dce9f7;font:600 14px/1 system-ui,sans-serif;
       cursor:pointer}
     .npt-add:hover:not(:disabled){background:#37608a;color:#fff}
     .npt-add:disabled{opacity:.4;cursor:default}
     .npt-rename{width:96px;min-width:48px;max-width:140px;box-sizing:border-box;background:#181818;
-      color:#fff;border:1px solid #6aa6e0;border-radius:3px;padding:1px 4px;
-      font:600 11px/15px system-ui,-apple-system,sans-serif;outline:none;user-select:text}
-    .npt-text{flex:1 1 auto;width:100%;min-height:60px;box-sizing:border-box;resize:none;
-      background:#1d1d1d;color:#dcdcdc;border:1px solid #444;border-radius:4px;padding:7px 8px;
+      color:#fff;border:1px solid #6aa6e0;border-radius:3px;padding:0 3px;
+      font:600 11px/14px system-ui,-apple-system,sans-serif;outline:none;user-select:text}
+    .npt-text{flex:1 1 auto;width:100%;min-height:0;box-sizing:border-box;resize:none;
+      background:#1d1d1d;color:#dcdcdc;border:none;border-radius:3px;padding:4px 5px;
       font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;outline:none;
       user-select:text;white-space:pre-wrap;tab-size:4}
     .npt-text::placeholder{color:#666}
-    .npt-text:focus{border-color:#5a8fc4}
+    .npt-text:focus{box-shadow:inset 0 0 0 1px #5a8fc4}
     .npt-foot{display:flex;align-items:center;justify-content:space-between;gap:8px;flex:0 0 auto;
-      min-height:13px;font-size:10px;color:#7d8d9d;line-height:1.2}
+      min-height:11px;padding:0 1px;font-size:10px;color:#7d8d9d;line-height:1.1}
     .npt-out{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
     .npt-out b{color:#b8cfe4;font-weight:600}
     .npt-count{flex:0 0 auto;color:#6f7a85}
@@ -146,26 +147,6 @@ function nextTabName(tabs) {
     if (!used.has(candidate)) return candidate;
   }
   return String(tabs.length + 1);
-}
-
-/** Height available to the DOM widget inside the node. */
-function updateEditorHeight(node, root) {
-  const trueWidth = Math.max(1, node.size?.[0] || DEFAULT_NODE_W);
-  let widgetH = 0;
-  for (const w of node.widgets || []) {
-    if (w.name === DOM_WIDGET_NAME || HIDDEN_WIDGETS.has(w.name)) continue;
-    let h = 20;
-    try {
-      const size = w.computeSize ? w.computeSize(trueWidth) : null;
-      if (Array.isArray(size) && Number.isFinite(Number(size[1]))) h = Number(size[1]);
-    } catch (_) { /* ignore broken widget */ }
-    widgetH += Math.max(0, h) + 4;
-  }
-  const slotsH = Math.max(node.inputs?.length || 0, node.outputs?.length || 0) * NODE_SLOT_H;
-  const chromeH = NODE_HEADER_H + slotsH + widgetH + NODE_PADDING_V;
-  const h = Math.max(MIN_EDITOR_H, (node.size?.[1] || DEFAULT_NODE_H) - chromeH);
-  if (root) root.style.height = `${h}px`;
-  return h;
 }
 
 // ─── tab editor widget ───────────────────────────────────────────────────────
@@ -507,13 +488,10 @@ app.registerExtension({
       const domWidget = node.addDOMWidget(DOM_WIDGET_NAME, "NeoPromptTabsWidget", root, {
         serialize: false,
         hideOnZoom: false,
+        margin: DOM_MARGIN,
+        getMinHeight() { return MIN_EDITOR_H; },
         getValue() { return ""; },
         setValue() {},
-        computeSize(width) {
-          const trueWidth = node.size?.[0] || DEFAULT_NODE_W;
-          const h = updateEditorHeight(node, root);
-          return [trueWidth, h];
-        },
       });
       node._nptDomWidget = domWidget;
 
@@ -536,18 +514,6 @@ app.registerExtension({
 
       hideInternalWidgets();
       setTimeout(hideInternalWidgets, 0);
-
-      const origOnResize = node.onResize;
-      node.onResize = function () {
-        origOnResize?.apply(this, arguments);
-        requestAnimationFrame(() => {
-          updateEditorHeight(node, root);
-          node._nptDomWidget?.computeSize?.(node.size?.[0]);
-          node.setDirtyCanvas?.(true, true);
-        });
-      };
-
-      updateEditorHeight(node, root);
     };
 
     // Restore tabs + active selection after a workflow is loaded / pasted.

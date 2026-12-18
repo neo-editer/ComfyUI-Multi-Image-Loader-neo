@@ -1559,7 +1559,7 @@ class MultiImageLoader:
         mask_batch = torch.cat(mask_tensors, dim=0)
         orig_batch = torch.cat(orig_tensors, dim=0) if orig_tensors else placeholder_img
 
-        # Keep the list-based native output for custom native consumers (e.g. NeoGetNativeImageFromList).
+        # Keep the list-based native output for custom native consumers.
         # Do not expose that list on the main previewable IMAGE socket, because Comfy preview nodes expect a
         # proper tensor batch with .shape; a Python list cannot be previewed as a batch tensor.
         if fit_mode == "original":
@@ -1659,220 +1659,6 @@ class MultiImageLoader:
         grid_items = grid_items.permute(0, 2, 1, 3, 4)   # (rows, H, cols, W, C)
         grid = grid_items.reshape(1, rows * H, cols * W, C)
         return grid
-
-
-# ─── Deprecated Backwards Compatibility ──────────────────────────────────────
-
-class LoadImagesInGrid(MultiImageLoader):
-    """
-    Deprecated class to preserve existing user workflows.
-    Binds the multi-image-loader backend logic to the original (IMAGE, IMAGE) output signature.
-    """
-    @classmethod
-    def INPUT_TYPES(cls):
-        inputs = MultiImageLoader.INPUT_TYPES()
-        return inputs
-
-    RETURN_TYPES = ("IMAGE", "IMAGE",)
-    RETURN_NAMES = ("grid_image", "grid_hires",)
-    FUNCTION = "compose_grid"
-    CATEGORY = "image/loaders"
-    
-    @classmethod
-    def IS_CHANGED(cls, *args, **kwargs):
-        return MultiImageLoader.IS_CHANGED(*args, **kwargs)
-
-    def compose_grid(self, *args, **kwargs):
-        res = self.load_images(*args, **kwargs)
-        grid_image, grid_hires = res[3], res[4]
-        return (grid_image, grid_hires)
-
-
-# ─── Scale Control Node ───────────────────────────────────────────────────────
-
-class GetNativeImageFromList:
-    """
-    Consume the native per-image list output and return a single original-size image.
-    Unlike the standard IMAGE batch path, this node works with list-based outputs that
-    preserve each image's own aspect ratio without forcing them into a shared canvas.
-    """
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "images": ("IMAGE",),
-                "index": ("INT", {"default": 0, "min": 0, "max": 9999, "display": "number"}),
-            }
-        }
-
-    RETURN_TYPES = ("IMAGE",)
-    RETURN_NAMES = ("image",)
-    FUNCTION = "get_native_image"
-    CATEGORY = "image/select"
-    OUTPUT_NODE = False
-
-    @classmethod
-    def IS_CHANGED(cls, images=None, index=0):
-        if images is None:
-            return hashlib.md5(f"native:{index}:none".encode()).hexdigest()
-        if isinstance(images, list):
-            return hashlib.md5(f"native:{index}:{len(images)}".encode()).hexdigest()
-        if isinstance(images, torch.Tensor):
-            return hashlib.md5(f"native:{index}:{tuple(images.shape)}".encode()).hexdigest()
-        return hashlib.md5(f"native:{index}:unknown".encode()).hexdigest()
-
-    def get_native_image(self, images=None, index=0):
-        placeholder = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
-
-        if images is None:
-            return (placeholder,)
-
-        if isinstance(images, list):
-            if not images:
-                return (placeholder,)
-            img = images[min(max(index, 0), len(images) - 1)]
-        elif isinstance(images, torch.Tensor):
-            if images.dim() == 3:
-                return (images.unsqueeze(0),)
-            if images.dim() == 4:
-                if images.shape[0] == 0:
-                    return (placeholder,)
-                img = images[min(max(index, 0), images.shape[0] - 1)]
-            else:
-                return (images,)
-        else:
-            return (images,)
-
-        if isinstance(img, torch.Tensor):
-            if img.dim() == 3:
-                return (img.unsqueeze(0),)
-            return (img,)
-
-        if isinstance(img, (list, tuple)) and img:
-            first = img[0]
-            if isinstance(first, torch.Tensor):
-                if first.dim() == 3:
-                    return (first.unsqueeze(0),)
-                return (first,)
-
-        return (placeholder,)
-
-
-class ScaleControl:
-    """
-    Downstream scale control for image batches and grids produced by MultiImageLoader.
-    Applies a uniform scale factor, shrinking (or enlarging) each image/panel and
-    centering it within its original canvas bounds with a solid background fill.
-
-    When image_grid is provided, the grid is decomposed into individual panels
-    using grid_columns × grid_rows, each panel is independently scaled and centered
-    within its cell, then the grid is reassembled.
-    """
-
-    @classmethod
-    def INPUT_TYPES(cls):
-        return {
-            "required": {
-                "scale": ("FLOAT", {"default": 1.0, "min": 0.01, "max": 10.0, "step": 0.01, "display": "number"}),
-            },
-            "optional": {
-                "image_batch": ("IMAGE",),
-                "image_grid":  ("IMAGE",),
-                "bg_color":    (["gray", "black", "white", "red"], {"default": "gray"}),
-                "grid_columns": ("INT", {"default": 3, "min": 1, "max": 10, "step": 1, "display": "number"}),
-                "grid_rows":    ("INT", {"default": 3, "min": 1, "max": 10, "step": 1, "display": "number"}),
-            },
-        }
-
-    RETURN_TYPES = ("IMAGE", "IMAGE",)
-    RETURN_NAMES = ("image_batch", "image_grid",)
-    FUNCTION = "apply_scale"
-    CATEGORY = "image/transform"
-    OUTPUT_NODE = False
-
-    @classmethod
-    def IS_CHANGED(cls, scale=1.0, image_batch=None, image_grid=None, bg_color="gray", grid_columns=3, grid_rows=3):
-        parts = [str(scale), bg_color, str(grid_columns), str(grid_rows)]
-        if image_batch is not None:
-            parts.append(f"b{image_batch.shape}")
-        if image_grid is not None:
-            parts.append(f"g{image_grid.shape}")
-        return hashlib.md5("|".join(parts).encode()).hexdigest()
-
-    def apply_scale(self, scale=1.0, image_batch=None, image_grid=None, bg_color="gray", grid_columns=3, grid_rows=3):
-        bg_rgb = _parse_bg_color_word(bg_color)
-        placeholder = torch.zeros((1, 64, 64, 3), dtype=torch.float32)
-
-        # ── Process image_batch ───────────────────────────────────────────────
-        if image_batch is not None and scale != 1.0:
-            scaled_batch = self._scale_batch(image_batch, scale, bg_rgb)
-        else:
-            scaled_batch = image_batch if image_batch is not None else placeholder
-
-        # ── Process image_grid ────────────────────────────────────────────────
-        if image_grid is not None and scale != 1.0:
-            scaled_grid = self._scale_grid(image_grid, scale, bg_rgb, grid_columns, grid_rows)
-        else:
-            scaled_grid = image_grid if image_grid is not None else placeholder
-
-        return (scaled_batch, scaled_grid)
-
-    def _scale_batch(self, batch: torch.Tensor, scale: float, bg_rgb: tuple) -> torch.Tensor:
-        """Scale each image in the batch individually, centering within original canvas."""
-        B, H, W, C = batch.shape
-        results = []
-        for i in range(B):
-            img_np = (batch[i].cpu().numpy() * 255).astype(np.uint8)
-            img_pil = Image.fromarray(img_np)
-            scaled = self._scale_single(img_pil, scale, bg_rgb)
-            arr = np.array(scaled).astype(np.float32) / 255.0
-            results.append(torch.from_numpy(arr).unsqueeze(0))
-        return torch.cat(results, dim=0)
-
-    def _scale_grid(self, grid: torch.Tensor, scale: float, bg_rgb: tuple, cols: int, rows: int) -> torch.Tensor:
-        """Decompose grid into panels, scale each individually, reassemble."""
-        # grid shape: [1, total_H, total_W, C]
-        if grid.shape[0] != 1:
-            # If somehow multiple grids, just treat first
-            grid = grid[0:1]
-        total_H = grid.shape[1]
-        total_W = grid.shape[2]
-        panel_W = total_W // cols
-        panel_H = total_H // rows
-
-        if panel_W < 1 or panel_H < 1:
-            return grid
-
-        grid_np = (grid[0].cpu().numpy() * 255).astype(np.uint8)
-        grid_pil = Image.fromarray(grid_np)
-        result = Image.new("RGB", (total_W, total_H), bg_rgb)
-
-        for r in range(rows):
-            for c in range(cols):
-                x0 = c * panel_W
-                y0 = r * panel_H
-                x1 = x0 + panel_W
-                y1 = y0 + panel_H
-                panel = grid_pil.crop((x0, y0, x1, y1))
-                scaled_panel = self._scale_single(panel, scale, bg_rgb)
-                result.paste(scaled_panel, (x0, y0))
-
-        arr = np.array(result).astype(np.float32) / 255.0
-        return torch.from_numpy(arr).unsqueeze(0)
-
-    @staticmethod
-    def _scale_single(img: Image.Image, scale: float, bg_rgb: tuple) -> Image.Image:
-        """Scale an image by `scale` factor and center within original bounds."""
-        w, h = img.size
-        new_w = max(1, round(w * scale))
-        new_h = max(1, round(h * scale))
-        shrunk = img.resize((new_w, new_h), Image.BICUBIC)
-        canvas = Image.new("RGB", (w, h), bg_rgb)
-        paste_x = (w - new_w) // 2
-        paste_y = (h - new_h) // 2
-        canvas.paste(shrunk, (paste_x, paste_y))
-        return canvas
 
 
 # ─── Shared helpers for the multi-out nodes ──────────────────────────────────
@@ -2059,18 +1845,12 @@ class GetMultiOut:
 
 NODE_CLASS_MAPPINGS = {
     "NeoMultiImageLoader": MultiImageLoader,
-    "NeoLoadImagesInGrid": LoadImagesInGrid,
-    "NeoGetNativeImageFromList": GetNativeImageFromList,
-    "NeoScaleControl": ScaleControl,
     "NeoMultiImageMultiOut": MultiImageMultiOut,
     "NeoGetMultiOut": GetMultiOut,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
-    "NeoMultiImageLoader": "neo - Load Multiple Images 🖼️",
-    "NeoLoadImagesInGrid": "neo - Load Images in Grid (Deprecated) 🖼️",
-    "NeoGetNativeImageFromList": "neo - Get Native Image From List",
-    "NeoScaleControl": "neo - Scale Control 🔍",
+    "NeoMultiImageLoader": "Load Multiple Images - Legacy",
     "NeoMultiImageMultiOut": "Multi Image Multi Out",
     "NeoGetMultiOut": "Get Multi Out",
 }

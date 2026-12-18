@@ -1242,10 +1242,6 @@ function createWidget(node) {
     return node.widgets?.find((w) => w.name === "reference_image");
   }
 
-  function getScaleWidget() {
-    return null; // scale removed — now handled by downstream ScaleControl node
-  }
-
   function getAspectRatioWidget() {
     return node.widgets?.find((w) => w.name === "aspect_ratio");
   }
